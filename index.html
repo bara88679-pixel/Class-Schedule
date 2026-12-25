@@ -160,10 +160,23 @@ const DAYN=DAYS.map(norm);
 
 function loadImg(file){return new Promise((res,rej)=>{const u=URL.createObjectURL(file),i=new Image();i.onload=()=>{URL.revokeObjectURL(u);res(i)};i.onerror=()=>rej(new Error('تعذر قراءة الصورة'));i.src=u})}
 
+// angle (degrees) that makes the table's horizontal borders line up best
+function skew(img){
+  const s=Math.min(1,800/Math.max(img.width,img.height)),w=Math.round(img.width*s),h=Math.round(img.height*s);
+  const c=document.createElement('canvas');c.width=w;c.height=h;const x=c.getContext('2d',{willReadFrequently:true});
+  x.fillStyle='#fff';x.fillRect(0,0,w,h);x.drawImage(img,0,0,w,h);const d=x.getImageData(0,0,w,h).data,pts=[];
+  for(let y=1;y<h;y++)for(let X=0;X<w;X++){const i=4*(y*w+X);if(Math.abs(d[i+1]-d[i+1-4*w])>15)pts.push(X,y)}
+  const score=a=>{const t=Math.tan(a*Math.PI/180),n=new Float64Array(h+w);for(let i=0;i<pts.length;i+=2)n[Math.round(pts[i+1]-pts[i]*t)+(w>>1)]++;return n.reduce((q,v)=>q+v*v,0)};
+  let top=0,sc=score(0)*1.05;
+  for(let a=-5;a<=5;a+=.2){const v=score(a);if(v>sc){sc=v;top=a}}
+  const mid=top;for(let a=mid-.18;a<=mid+.18;a+=.03){const v=score(a);if(v>sc){sc=v;top=a}}
+  return Math.abs(top)<.25?0:top;
+}
 function gray(img){
   const s=Math.min(1,2400/Math.max(img.width,img.height))*(Math.max(img.width,img.height)<1000?2:1);
   const cv=document.createElement('canvas');cv.width=Math.round(img.width*s);cv.height=Math.round(img.height*s);
-  const x=cv.getContext('2d',{willReadFrequently:true});x.fillStyle='#fff';x.fillRect(0,0,cv.width,cv.height);x.drawImage(img,0,0,cv.width,cv.height);
+  const x=cv.getContext('2d',{willReadFrequently:true});x.fillStyle='#fff';x.fillRect(0,0,cv.width,cv.height);const a=skew(img)*Math.PI/180;
+  x.translate(cv.width/2,cv.height/2);x.rotate(-a);x.drawImage(img,-cv.width/2,-cv.height/2,cv.width,cv.height);x.setTransform(1,0,0,1,0,0);
   const d=x.getImageData(0,0,cv.width,cv.height),g=new Uint8Array(cv.width*cv.height);
   for(let i=0;i<g.length;i++)g[i]=.299*d.data[4*i]+.587*d.data[4*i+1]+.114*d.data[4*i+2];
   return{cv,g,w:cv.width,h:cv.height};
@@ -334,10 +347,10 @@ document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{show(b.datas
 $('#addRow').onclick=()=>{exams.push(['','','','','']);saveEx();buildExam()};
 
 // table borders = sharp brightness changes running along most of the image (works with shaded rows)
-function edges(G,horiz){
+function edges(G,horiz,soft){
   const{g,w,h}=G,n=horiz?h:w,m=horiz?w:h,at=(a,b)=>horiz?g[a*w+b]:g[b*w+a],out=[];
   let last=-99;
-  for(let a=1;a<n;a++){let k=0;for(let b=0;b<m;b++)if(Math.abs(at(a,b)-at(a-1,b))>12)k++;
+  for(let a=1;a<n;a++){let k=0;for(let b=0;b<m;b++)if(Math.abs(at(a,b)-at(a-1,b))>12||(soft&&a+1<n&&Math.abs(at(a+1,b)-at(a-2<0?0:a-2,b))>18))k++;
     if(k/m>.5){if(a-last>10)out.push(a);last=a}}
   return out;
 }
@@ -345,7 +358,8 @@ const best=(t,list)=>{const q=n2(t);if(!q)return null;let b=null,bd=99;list.forE
 const DUR=['ساعة','ساعتان','ساعة ونصف','ساعة لكل مادة','ساعة ونصف إنكليزي وساعة معلوماتية'];
 const EXSUBJ=SUBJ.concat('ديانة وفلسفة','إنكليزي ومعلوماتية');
 async function readExam(G,bar,keep){
-  const H=edges(G,true),V=edges(G,false);
+  let H=edges(G,true),V=edges(G,false);
+  if(H.length<3||V.length<6){H=edges(G,true,true);V=edges(G,false,true)} // tilted or blurry photo
   if(H.length<3||V.length<6)throw new Error('لم يتم اكتشاف جدول الامتحانات. جرّب صورة أوضح ومستقيمة.');
   const vx=V.slice(-6);
   st('جارٍ تحميل محرك القراءة…');
@@ -363,6 +377,40 @@ async function readExam(G,bar,keep){
     return top;
   };
   const one=t=>t.replace(/\n/g,' ');
+  // a cell with two text lines (two exams in one day): read every line on its own
+  const textRows=(c,r)=>{
+    const x0=vx[c]+8,x1=vx[c+1]-8,y0=H[r]+5,y1=H[r+1]-5,runs=[];let s=-1;
+    for(let y=y0;y<=y1;y++){let k=0;for(let x=x0;x<x1;x++)if(G.g[y*G.w+x]<130)k++;
+      if(k>2&&y<y1){if(s<0)s=y}else if(s>=0){if(y-s>8)runs.push([s,y]);s=-1}}
+    return runs;
+  };
+  const WORDS=['ديانة','فلسفة','انكليزي','معلوماتية','عربي','رياضيات','فيزياء','كيمياء','علوم','فرنسي','تاريخ','جغرافيا'];
+  const readLines=async(r)=>{
+    const rows=textRows(0,r);if(rows.length!==2)return null;
+    const res=[];
+    for(const[a,b]of rows){
+      let times=null,word=null;
+      for(const th of[50,40,65,80,32]){
+        const cv=prepCell(G,vx[0],Math.max(H[r],a-7),vx[1],Math.min(H[r+1],b+7),th,'gray');if(!cv)break;
+        await worker.setParameters({tessedit_pageseg_mode:'7',tessedit_char_whitelist:''});
+        const t=clean((await worker.recognize(cv)).data.text.replace(/[\u200e\u200f]/g,''));
+        const m=t.match(/(1[0-2]|[7-9]):[0-5]\d/g);if(m&&m.length===2&&!times)times=m;
+        word=word||best(t.replace(/[^\u0621-\u064A]/g,''),WORDS);
+        if(times&&word)break;
+      }
+      // digits glued to Arabic letters: read the numbers again with a digits-only pass
+      for(const th of[50,65,40,80]){
+        if(times)break;
+        const cv=prepCell(G,vx[0],Math.max(H[r],a-7),vx[1],Math.min(H[r+1],b+7),th,'bin');if(!cv)break;
+        await worker.setParameters({tessedit_pageseg_mode:'7',tessedit_char_whitelist:'0123456789:-'});
+        const t=(await worker.recognize(cv)).data.text,m=t.match(/(1[0-2]|[7-9]):[0-5]\d/g);
+        if(m&&m.length===2)times=m;
+      }
+      if(!times||!word)return null;
+      res.push(times.join('-')+' '+word);
+    }
+    return res.join('\n');
+  };
   const TIME=/^(9|10|11|12):\d\d-(7|8|9|10):\d\d$/; // right-to-left cell: end-start
   const out=[],flags=[];
   for(let r=0;r<H.length-1;r++){
@@ -372,8 +420,9 @@ async function readExam(G,bar,keep){
     const date=await read(3,r,t=>/\d{1,2}\/\d{1,2}\/20\d\d/.test(t),'0123456789/'),dm=date.t.match(/\d{1,2}\/\d{1,2}\/\d{4}/);
     if(!day&&!dm)continue; // header or empty row
     const subjR=await read(2,r,t=>best(one(t),EXSUBJ)),dur=await read(1,r,t=>best(one(t),DUR));
-    let time=await read(0,r,t=>TIME.test(t),'0123456789:-');
-    if(!TIME.test(time.t))time=await read(0,r,t=>(t.match(/\d{1,2}:\d\d/g)||[]).length>=4&&/[\u0600-\u06FF]{4}/.test(t));
+    const two=await readLines(r);
+    let time=two?{t:two}:await read(0,r,t=>TIME.test(t),'0123456789:-');
+    if(!two&&!TIME.test(time.t))time=await read(0,r,t=>(t.match(/\d{1,2}:\d\d/g)||[]).length>=4&&/[\u0600-\u06FF]{4}/.test(t));
     const sb=best(one(subjR.t),EXSUBJ),du=best(one(dur.t),DUR),n=out.length;
     const tm=time.t.replace(/[^\u0600-\u06FF0-9:\- \n]/g,'').trim();
     out.push([day||'',dm?dm[0]:date.t,sb||one(subjR.t),du||one(dur.t),tm]);
